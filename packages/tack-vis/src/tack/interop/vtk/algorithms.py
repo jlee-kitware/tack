@@ -112,6 +112,7 @@ __all__ = [
     "FaceCenters",
     "FaceGeometry",
     "FeatureEdges",
+    "FiniteDifferences",
     "FlowQuantities",
     "GenerateGlobalIds",
     "GhostCells",
@@ -122,6 +123,7 @@ __all__ = [
     "ImplicitValues",
     "Integrate",
     "Interpolate",
+    "Isovolume",
     "Jump",
     "LogValues",
     "Magnitude",
@@ -1435,6 +1437,21 @@ class Clip(TackAlgorithm):
     inside = Parameter(False, "keep the part below the value instead")
 
 
+class Isovolume(TackAlgorithm):
+    """``td.isovolume``: the part of the cells where ``by`` (a point field, or an
+    implicit function: Tack's or VTK's) lies in ``[lower, upper]``, cut at both ends.
+    ParaView's Iso Volume."""
+
+    OUTPUT = "surfaces"
+    FUNCTION = "isovolume"
+    FIELDS = ("by",)
+    IMPLICIT = ("by",)
+
+    by = Parameter(None, "a point field, or an implicit function (Tack's or VTK's)")
+    lower = Parameter(0.0, "the lowest value kept")
+    upper = Parameter(1.0, "the highest value kept")
+
+
 class Threshold(_OfAComponent):
     """``td.threshold``: the cells whose ``field`` lies in ``[lower, upper]`` (a point
     field at all of a cell's points, or any with ``all_points=False``); of a vector
@@ -1637,6 +1654,21 @@ class Gradients(_FieldAlgorithm):
     name = Parameter("gradient", "the new array's name")
 
 
+class FiniteDifferences(_FieldAlgorithm):
+    """``td.finite_differences``: the gradient (or, ``derivative=2``, the second
+    derivatives) of ``field`` on an image, a rectilinear or a curvilinear grid, by
+    differences of ``order`` 2, 4 or 6, as a new array ``name``. At order 2 the
+    gradient is VTK's ``vtkGradientFilter``'s on structured data."""
+
+    FUNCTION = "finite_differences"
+    FIELDS = ("field",)
+
+    field = Parameter(None, "the field")
+    order = Parameter(2, "the differences' order of accuracy: 2, 4 or 6")
+    derivative = Parameter(1, "1 for the gradient, 2 for the second derivatives")
+    name = Parameter("gradient", "the new array's name")
+
+
 class Elevation(_FieldAlgorithm):
     """``td.point_elevation``: each point's place along ``low_point`` to ``high_point``,
     scaled to ``range``, as a point array ``name``. VTK's ``vtkElevationFilter``."""
@@ -1783,8 +1815,9 @@ class Tubes(TackAlgorithm):
 
 
 class Glyphs(TackAlgorithm):
-    """``td.glyphs``: an arrow at each point along the ``vectors`` field, scaled by
-    ``scale`` (and the ``scale_by`` field). VTK's ``vtkGlyph3D``."""
+    """``td.glyphs``: an arrow along the ``vectors`` field at each point, or with
+    ``at="cells"`` at each cell's centre (a DG field's default), scaled by ``scale``
+    (and the ``scale_by`` field). VTK's ``vtkGlyph3D``."""
 
     OUTPUT = "vtkPolyData"
     FUNCTION = "glyphs"

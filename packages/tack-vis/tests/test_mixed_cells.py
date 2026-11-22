@@ -132,6 +132,29 @@ def test_a_mixed_mesh_has_the_faces_of_the_shaped_one(chosen):
                 axis=0))
 
 
+_FACE_ARRAYS = ("rows", "kinds", "sides", "side_face", "side_slot", "side_orientation")
+
+
+def _same_faces(a, b):
+    assert a.num_faces == b.num_faces
+    assert a.group_starts == b.group_starts
+    for name in _FACE_ARRAYS:
+        np.testing.assert_array_equal(getattr(a, name).numpy(), getattr(b, name).numpy(),
+                                      err_msg=name)
+
+
+@pytest.mark.parametrize("chosen", [[0], [0, 3, 5], [1, 2, 4, 6], list(range(12))],
+                         ids=["one", "some", "others", "all"])
+def test_the_bucketed_mixed_faces_are_the_sorted_ones(chosen):
+    """_derive_mixed_bucketed gives _derive_mixed's faces, array for array: the
+    ids, rows, sides and every (cell, face)'s face, slot and orientation."""
+    from tack.dataset.topology import Faces
+    mixed = _mixed(_hexes().topology, chosen)
+    bucketed = Faces._derive_mixed_bucketed(mixed)
+    assert bucketed is not None
+    _same_faces(bucketed, Faces._derive_mixed(mixed))
+
+
 def test_a_mixed_meshs_polyhedral_faces_keep_their_ids():
     shaped = _hexes().topology
     mixed = _mixed(shaped, [0, 3, 5])
@@ -339,6 +362,14 @@ def _pentagonal_prisms():
     return td.DataSet(topology, tack.array(np.array(pts, np.float64), tack.vec3(tack.f64)))
 
 
+def test_the_bucketed_mixed_faces_take_a_polygon_beside_a_hexahedron():
+    from tack.dataset.topology import Faces
+    topology = _pentagonal_prisms().topology
+    bucketed = Faces._derive_mixed_bucketed(topology)
+    assert bucketed is not None
+    _same_faces(bucketed, Faces._derive_mixed(topology))
+
+
 def test_pentagons_are_polygon_faces_and_a_hexahedron_shares_a_prisms_side():
     data = _pentagonal_prisms()
     topology = data.topology
@@ -532,6 +563,7 @@ def test_extract_cells_of_a_mixed_vtk_mesh_goes_back_to_vtk():
 #: same mesh as all polyhedra: what needs a reference element in every cell.
 READY = {
     "contour_1d", "threshold", "extract_geometry", "extract_cells", "extract_extent", "mask",
+    "finite_differences", "finite_differences_hessian",
     "mask_points", "threshold_points", "extract_points", "boundary_faces", "extract_edges",
     "tubes", "glyphs", "warp", "transform", "cylindrical", "spherical", "cell_ids",
     "point_ids", "face_centers", "edge_lengths", "magnitude", "log_values", "dot", "cross",
@@ -547,7 +579,7 @@ READY = {
     "jump", "upwind_flux", "divergence",
     # Phase 3: filters that build a topology.
     "as_polyhedra", "merge_points", "merge_points_polyhedra", "clip", "clip_polyhedra",
-    "clip_boolean", "tetrahedralize", "extract_surface", "external_faces", "surface_normals",
+    "clip_boolean", "isovolume", "tetrahedralize", "extract_surface", "external_faces", "surface_normals",
     "feature_edges", "contour_2d", "contour", "slice",
     # Phase 4: cells by id.
     "probe", "voxelize", "advect", "streamlines",
@@ -556,7 +588,7 @@ READY = {
 #: Calls of `READY` whose answer is not the shaped mesh's but that of the same call
 #: on ``as_polyhedra`` of it: clip makes every cut cell a polyhedron, where the
 #: shapes' tables cut it into shapes, and keeps whole cells as they are.
-AS_POLYHEDRA = {"clip", "clip_boolean"}
+AS_POLYHEDRA = {"clip", "clip_boolean", "isovolume"}
 
 #: Calls of `READY` with tests of their own: tetrahedralize adds points.
 OWN_TESTS = {"tetrahedralize"}
@@ -1174,10 +1206,22 @@ def _out_of(data, field):
     return out
 
 
+@pytest.mark.parametrize("chosen", [[0], [1, 5, 6], list(range(12))], ids=["one", "some", "all"])
+def test_the_bucketed_mixed_faces_of_polygons_beside_quads(chosen):
+    """In 2D the faces are edges, a polygon's among them: the bucketed derivation
+    gives the sorted one's, array for array."""
+    from tack.dataset.topology import Faces
+    topology = _as_polygons_beside(_quads(), chosen).topology
+    assert topology.mixed
+    bucketed = Faces._derive_mixed_bucketed(topology)
+    assert bucketed is not None
+    _same_faces(bucketed, Faces._derive_mixed(topology))
+
+
 #: The calls of `test_dataset_devices.CALLS` that take a surface of polygons beside
 #: triangles and quads, each held to the shaped surface's answer.
-READY_2D = set(READY) - {"clip", "clip_boolean", "clip_polyhedra", "as_polyhedra",
-                         "merge_points_polyhedra"} | {"triangulate", "as_polygons"}
+READY_2D = set(READY) - {"clip", "clip_boolean", "clip_polyhedra", "isovolume",
+                         "as_polyhedra", "merge_points_polyhedra"} | {"triangulate", "as_polygons"}
 
 #: Calls made otherwise on surfaces: perot of a flux out of each face's side 0
 #: (the sweep's ones are not turned with the sides, which the shaped and mixed
