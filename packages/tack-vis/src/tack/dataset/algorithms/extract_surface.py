@@ -200,7 +200,7 @@ def _boundary_rows(cells, start, slot_entry, starts, types, connectivity, source
             c = e // cells.NUM_FACES
             f = e % cells.NUM_FACES
             row = _face_row(cells, c, f)
-            n = cells.face_num_points(f)
+            n = 2 if row[2] == -1 else (3 if row[3] == -1 else 4)
             at = starts[s]
             for j in range(n):
                 connectivity[at + j] = row[j]

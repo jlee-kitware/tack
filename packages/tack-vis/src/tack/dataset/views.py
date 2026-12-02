@@ -1236,6 +1236,28 @@ class _SideZeroGeometry(_Geometry):
 # ── Incidence (cells) ───────────────────────────────────────────────
 
 
+@tack.func
+def _dropped_corner(cells, c, f):
+    # The corner of face f that cell c names twice going round, as a collapsed
+    # hexahedron's collapsed face does, so the face is the polygon of the others:
+    # the first of the two, or -1.
+    d = -1
+    if cells.face_num_points(f) == 4:
+        p0 = cells.point_id(c, cells.face_corner(f, 0))
+        p1 = cells.point_id(c, cells.face_corner(f, 1))
+        p2 = cells.point_id(c, cells.face_corner(f, 2))
+        p3 = cells.point_id(c, cells.face_corner(f, 3))
+        if p0 == p1:
+            d = 0
+        elif p1 == p2:
+            d = 1
+        elif p2 == p3:
+            d = 2
+        elif p3 == p0:
+            d = 3
+    return d
+
+
 class _FaceIncidence:
     """A cell's faces: ``side_face``/``side_slot`` hold one entry per (cell, local face)."""
 
@@ -1258,11 +1280,17 @@ class _FaceIncidence:
 
     @tack.func
     def face_position(self, c, f, k):
-        """Where point ``k`` of the cell's local face ``f`` is in the face's own row."""
+        """Where point ``k`` of the cell's local face ``f`` is in the face's own row
+        (a point the face names twice, where its row has it once)."""
         o = self.face_orientation(c, f)
         n = self.face_num_points(f)
+        d = _dropped_corner(self, c, f)
+        j = k
+        if d >= 0:
+            n = n - 1
+            j = (d if d < 3 else 0) if k == d else (k if k < d else k - 1)
         r = o >> 1
-        return (r + k) % n if (o & 1) == 0 else (r - k + n) % n
+        return (r + j) % n if (o & 1) == 0 else (r - j + n) % n
 
 
 class _FaceWalk:
@@ -1278,18 +1306,20 @@ class _FaceWalk:
 
     @tack.func
     def side_num_points(self, c, k):
-        """The number of points of the cell's face ``k``."""
-        return self.face_num_points(k)
+        """The number of points of the cell's face ``k`` (a point it names twice once)."""
+        return self.face_num_points(k) - (1 if _dropped_corner(self, c, k) >= 0 else 0)
 
     @tack.func
     def side_point_id(self, c, k, j):
         """Point ``j`` of the cell's face ``k``, going round it outward for this cell."""
-        return self.point_id(c, self.face_corner(k, j))
+        d = _dropped_corner(self, c, k)
+        return self.point_id(c, self.face_corner(k, j + 1 if d >= 0 and j >= d else j))
 
     @tack.func
     def side_position(self, c, k, j):
         """The position of ``side_point_id(c, k, j)``."""
-        return self.corner_position(c, self.face_corner(k, j))
+        d = _dropped_corner(self, c, k)
+        return self.corner_position(c, self.face_corner(k, j + 1 if d >= 0 and j >= d else j))
 
 
 class _EdgeIncidence:

@@ -309,12 +309,17 @@ def test_a_clip_through_mesh_points_oblique_to_the_cells_is_exact(backend, kind,
     what = "Volume" if SHAPES[kind] >= 10 else "Area"
     reference = _sizes(_vtk_clip(grid, values, 0.0, inside), what).sum()
     assert measure.sum() == pytest.approx(reference, rel=1e-5)
-    if SHAPES[kind] >= 10 and not any(twice):
-        # No face is left inside: the surface is the kept part's. (A collapsed
-        # hexahedron's collapsed face names a point twice; the faces derived from
-        # the topology do not match it with its neighbour's triangle.)
-        area = td.cell_geometry(td.extract_surface(out)).measure.values.numpy().sum()
-        assert area == pytest.approx(_closed_area(grid, normal, c, inside), rel=1e-5)
+    if SHAPES[kind] >= 10:
+        # No face is left inside: the surface is the kept part's, a collapsed
+        # hexahedron's collapsed face matched with its neighbour's triangle (#479),
+        # whether extract_surface derives the faces or finds them derived.
+        closed = _closed_area(grid, normal, c, inside)
+        for derived in (False, True):
+            piece = td.clip(data, td.Field(td.H1(data), _scalars(values)), 0.0, inside=inside)
+            if derived:
+                piece.topology.faces()
+            area = td.cell_geometry(td.extract_surface(piece)).measure.values.numpy().sum()
+            assert area == pytest.approx(closed, rel=1e-5)
 
 
 @needs_vtk

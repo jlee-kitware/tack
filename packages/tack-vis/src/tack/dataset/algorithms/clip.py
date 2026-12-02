@@ -569,9 +569,8 @@ def clip(data, by, value=0.0, inside=False, fields=None, subdivision=None, toler
     on top of a corner and clipped pieces match their points by position as
     they are. A hexahedral piece that loses an edge is no shape and stays a
     hexahedron, a corner named twice, as VTK writes a collapsed hexahedron; its
-    collapsed face is a quadrilateral naming a point twice, which the faces
-    derived from the topology do not match with the triangle its neighbour has
-    there.
+    collapsed face, a quadrilateral naming a point twice, is the triangle its
+    neighbour has there (``faces``).
     VTK's clip names each such crossing by its edge instead: a point on top of
     the corner and pieces of no volume, some inside out, for ``vtkCleanGrid``
     to merge.

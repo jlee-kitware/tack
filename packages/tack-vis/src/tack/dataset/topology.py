@@ -42,6 +42,7 @@ from tack.dataset.buckets import (
 from tack.dataset.views import (
     DomainGroup,
     _Cells,
+    _dropped_corner,
     _Edges,
     _Faces,
     _MixedPolyhedra,
@@ -908,23 +909,25 @@ def _emit_faces(cells, start, rows, kinds, owners):
     for c in cells:
         first = start + cells.index(c) * cells.NUM_FACES
         for f in range(cells.NUM_FACES):
-            n = cells.face_num_points(f)
-            p0 = cells.point_id(c, cells.face_corner(f, 0))
-            p1 = cells.point_id(c, cells.face_corner(f, 1))
-            p2 = cells.point_id(c, cells.face_corner(f, 2)) if n >= 3 else _NO_POINT
-            p3 = cells.point_id(c, cells.face_corner(f, 3)) if n == 4 else _NO_POINT
-            rows[first + f] = [p0, p1, p2, p3]
-            kinds[first + f] = cells.face_shape(f)
+            row = _face_row(cells, c, f)
+            rows[first + f] = row
+            kinds[first + f] = (shapes.LINE if row[2] == _NO_POINT else
+                                (shapes.TRIANGLE if row[3] == _NO_POINT else shapes.QUAD))
             owners[first + f] = [cells.entity_id(c), f]
 
 
 @tack.func
 def _face_row(cells, c, f):
-    # Face f of cell c as the cell walks it, padded with _NO_POINT.
-    n = cells.face_num_points(f)
-    p0 = cells.point_id(c, cells.face_corner(f, 0))
-    p1 = cells.point_id(c, cells.face_corner(f, 1))
-    p2 = cells.point_id(c, cells.face_corner(f, 2)) if n >= 3 else _NO_POINT
+    # Face f of cell c as the cell walks it, padded with _NO_POINT; a point the
+    # cell names twice going round (a collapsed hexahedron's), once.
+    d = _dropped_corner(cells, c, f)
+    n = cells.face_num_points(f) - (1 if d >= 0 else 0)
+    a = 1 if d == 0 else 0
+    b = 2 if d >= 0 and d <= 1 else 1
+    e = 3 if d >= 0 and d <= 2 else 2
+    p0 = cells.point_id(c, cells.face_corner(f, a))
+    p1 = cells.point_id(c, cells.face_corner(f, b))
+    p2 = cells.point_id(c, cells.face_corner(f, e)) if n >= 3 else _NO_POINT
     p3 = cells.point_id(c, cells.face_corner(f, 3)) if n == 4 else _NO_POINT
     return [p0, p1, p2, p3]
 
