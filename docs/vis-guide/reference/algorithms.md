@@ -381,6 +381,7 @@ Python numbers about a field, over every piece and rank.
 | [`statistics`](#tack.dataset.algorithms.statistics.statistics) | count, extrema, mean, moments, variance, skewness, kurtosis; weighted | dataset, pieces, AMR, octree | vtkDescriptiveStatistics | Statistics |
 | [`entropy`](#tack.dataset.algorithms.entropy.entropy) | Shannon entropy of a field's histogram | dataset, pieces, AMR, octree | — | Entropy |
 | [`integrate`](#tack.dataset.algorithms.integrate.integrate) | the measure and fields' integrals, by quadrature through each cell's own map (curved and high-order exactly) | dataset, pieces | vtkIntegrateAttributes | — |
+| [`shape_weights`](#tack.dataset.algorithms.shape_weights.shape_weights) | a weight a point turning a signed distance's change into an integral's over the region it bounds (the shape derivative) | dataset | — | — |
 
 ::: tack.dataset.algorithms.statistics.statistics
     options: {show_root_full_path: false}
@@ -389,6 +390,9 @@ Python numbers about a field, over every piece and rank.
     options: {show_root_full_path: false}
 
 ::: tack.dataset.algorithms.integrate.Integrals
+    options: {show_root_full_path: false}
+
+::: tack.dataset.algorithms.shape_weights.shape_weights
     options: {show_root_full_path: false}
 
 ::: tack.dataset.algorithms.statistics.Statistics

@@ -622,7 +622,7 @@ READY = {
     "point_normals_periodic", "halo_catalog", "halo_catalog_periodic",
     # Phase 2: per-cell work, each group its own way.
     "gradients", "gradients_at_points", "cell_centers", "values_at_centers", "to_cells",
-    "to_points", "project", "integrate", "flow_quantities", "cell_quality", "traces",
+    "to_points", "project", "integrate", "shape_weights", "flow_quantities", "cell_quality", "traces",
     "jump", "upwind_flux", "divergence",
     # Phase 3: filters that build a topology.
     "as_polyhedra", "merge_points", "merge_points_polyhedra", "clip", "clip_polyhedra",

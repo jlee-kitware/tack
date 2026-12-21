@@ -217,6 +217,7 @@ __all__ = [
     "project",
     "rectilinear_grid",
     "remove_ghosts",
+    "shape_weights",
     "shapes",
     "shrink",
     "slice",

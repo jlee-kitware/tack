@@ -76,6 +76,7 @@ __all__ = [
     "probe",
     "project",
     "remove_ghosts",
+    "shape_weights",
     "shrink",
     "slice",
     "slice_plane",
