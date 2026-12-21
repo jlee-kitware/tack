@@ -316,6 +316,48 @@ class _Fold:
             out += self.stmt(s, env)
         return out
 
+    def _reduction(self, s, env):
+        # A loop whose trip count is not known is kept as a loop if it is a sum: what it carries
+        # from one iteration to the next is only updated as ``x = x + e``, e not depending on
+        # anything carried, and it stores nothing. Its adjoint then runs the loop again, each term
+        # taking the sum's adjoint.
+        if any(isinstance(n, (ast.Break, ast.Continue)) for n in ast.walk(s)):
+            raise _Unsupported("vjp: break or continue in a loop whose trip count is not known")
+        if not isinstance(s.target, ast.Name):
+            raise _Unsupported("vjp: a loop over a tuple")
+        s.iter = self._subst(s.iter, env)
+        inner = dict(env)
+        inner.pop(s.target.id, None)
+        body = self.stmts(copy.deepcopy(s.body), inner)
+        what = f"vjp: the loop {ast.unparse(s.iter)}, whose trip count is not known, "
+        seen, carried = set(), []
+        for st in body:
+            if not (isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)):
+                raise _Unsupported(what + "has a statement other than an assignment to a name: "
+                                   + ast.unparse(st)[:60])
+            t = st.targets[0].id
+            reads = {n.id for n in ast.walk(st.value) if isinstance(n, ast.Name)}
+            if t in reads and t not in seen:
+                v = st.value
+                if not (isinstance(v, ast.BinOp) and isinstance(v.op, ast.Add) and isinstance(v.left, ast.Name)
+                        and v.left.id == t and t not in {n.id for n in ast.walk(v.right) if isinstance(n, ast.Name)}):
+                    raise _Unsupported(what + f"carries {t} other than as a sum ({ast.unparse(st)[:60]})")
+                if t in carried:
+                    raise _Unsupported(what + f"updates {t} twice")
+                carried.append(t)
+            seen.add(t)
+        for st in body:
+            t = st.targets[0].id
+            e = st.value.right if t in carried else st.value
+            bad = {n.id for n in ast.walk(e) if isinstance(n, ast.Name)} & set(carried)
+            if bad:
+                raise _Unsupported(what + f"computes from the sum {sorted(bad)} ({ast.unparse(st)[:60]})")
+        s.body = body
+        s._carried = carried
+        for n in _assigned(body) | {s.target.id}:
+            env.pop(n, None)
+        return [s]
+
     def stmt(self, s, env):
         if isinstance(s, ast.AugAssign):
             tgt = copy.deepcopy(s.target)
@@ -356,8 +398,7 @@ class _Fold:
                 raise _Unsupported(f"vjp: the loop {ast.unparse(s.iter)}")
             bounds = [self.value(self._subst(a, env), env) for a in s.iter.args]
             if any(b is None for b in bounds):
-                raise _Unsupported(f"vjp: a loop whose trip count is not known: {ast.unparse(s.iter)} "
-                                   "(give it with consts=)")
+                return self._reduction(s, env)
             if any(isinstance(n, (ast.Break, ast.Continue)) for n in ast.walk(s)):
                 raise _Unsupported("vjp: break or continue in a loop to unroll")
             if not isinstance(s.target, ast.Name):
@@ -440,6 +481,33 @@ class _SSA:
             return [s]
         if isinstance(s, ast.Expr):
             return [ast.Expr(value=r.visit(s.value))]
+        if isinstance(s, ast.For) and hasattr(s, "_carried"):
+            pre, accs = [], {}
+            for x in s._carried:
+                if x not in env:
+                    raise _Unsupported(f"vjp: the sum {x} is not set before its loop")
+                a = self.fresh(x + "_acc")
+                pre.append(ast.Assign(targets=[_name(a, ast.Store)], value=_name(env[x])))
+                accs[x] = a
+            inner = dict(env)
+            inner.update(accs)
+            body = []
+            for st in s.body:
+                t = st.targets[0].id
+                if t in accs:
+                    e = _Rename(inner, memory=True).visit(st.value.right)
+                    new = ast.Assign(targets=[_name(accs[t], ast.Store)],
+                                     value=_bin(_name(accs[t]), ast.Add(), e))
+                    new._reduce = (accs[t], e)
+                    body.append(new)
+                else:
+                    body += self._one(st.targets[0], _Rename(inner, memory=True).visit(st.value), inner)
+            loop = ast.For(target=s.target, iter=_Rename(env).visit(s.iter), body=body, orelse=[])
+            loop._sums = {x: (env[x], accs[x]) for x in accs}
+            for x in _assigned(s.body):
+                env[x] = "__undefined_" + x       # a temporary of the loop is not visible after it
+            env.update(accs)
+            return pre + [loop]
         raise _Unsupported(f"vjp: {ast.unparse(s)[:60]}")
 
     def _one(self, x, v, env):
@@ -498,6 +566,8 @@ class _Reverse:
                         changed = True
             elif isinstance(s, ast.If):
                 changed |= self.mark(s.body) | self.mark(s.orelse)
+            elif isinstance(s, ast.For):
+                changed |= self.mark(s.body)
         return changed
 
     def check_reads_after_writes(self, stmts):
@@ -518,6 +588,8 @@ class _Reverse:
                     t = s.targets[0]
                     if isinstance(t, ast.Subscript):
                         written.setdefault(t.value.id, []).append(_linear(t.slice))
+                elif isinstance(s, ast.For):
+                    walk(s.body, written)
                 elif isinstance(s, ast.If):
                     a = {k_: list(v_) for k_, v_ in written.items()}
                     b = {k_: list(v_) for k_, v_ in written.items()}
@@ -541,6 +613,9 @@ class _Reverse:
                 s = copy.copy(s)
                 s.body = self.forward(s.body) or [ast.Pass()]
                 s.orelse = self.forward(s.orelse)
+            if isinstance(s, ast.For):
+                s = ast.For(target=copy.deepcopy(s.target), iter=copy.deepcopy(s.iter),
+                            body=self.forward(s.body) or [ast.Pass()], orelse=[])
             if isinstance(s, ast.Expr):
                 continue        # prints and the like run in the primal only
             out.append(s)
@@ -569,6 +644,29 @@ class _Reverse:
                 orelse = self.backward(s.orelse)
                 if body or orelse:
                     out.append(ast.If(test=copy.deepcopy(s.test), body=body or [ast.Pass()], orelse=orelse))
+            elif isinstance(s, ast.For):
+                # A sum: its value before the loop takes the sum's adjoint as it is; the loop runs
+                # again, its temporaries recomputed and their adjoints started at zero each time,
+                # each term taking the sum's adjoint.
+                for x, (before, acc) in s._sums.items():
+                    if acc in self.active and before in self.active:
+                        out.append(ast.AugAssign(target=_name(before + "__b", ast.Store), op=ast.Add(),
+                                                 value=_name(acc + "__b")))
+                temps = [st.targets[0].id for st in s.body if not hasattr(st, "_reduce")
+                         and st.targets[0].id in self.active]
+                inits = [ast.Assign(targets=[_name(t + "__b", ast.Store)], value=_name("__adj_zero")) for t in temps]
+                rev = []
+                for st in reversed(s.body):
+                    if hasattr(st, "_reduce"):
+                        acc, e = st._reduce
+                        if acc in self.active:
+                            rev += self.prop(e, _name(acc + "__b"))
+                    else:
+                        rev += self.backward([st])
+                if rev:
+                    out.append(ast.For(target=copy.deepcopy(s.target), iter=copy.deepcopy(s.iter),
+                                       body=self.forward([st for st in s.body if not hasattr(st, "_reduce")])
+                                       + inits + rev, orelse=[]))
         return out
 
     def _seed(self, g, out):
@@ -737,7 +835,10 @@ def vjp(k, active, **consts):
         raise _Unsupported("vjp: no active array is read")
     zero = ast.Assign(targets=[_name("__adj_zero", ast.Store)],
                       value=_bin(ast.Subscript(value=_name(zsrc), slice=_num(0), ctx=ast.Load()), ast.Mult(), _num(0.0)))
-    inits = [ast.Assign(targets=[_name(v + "__b", ast.Store)], value=_name("__adj_zero")) for v in sorted(rev.active)]
+    in_loops = {st.targets[0].id for n in ast.walk(ast.Module(body=body, type_ignores=[])) if isinstance(n, ast.For)
+                for st in n.body if isinstance(st, ast.Assign) and not hasattr(st, "_reduce")}
+    inits = [ast.Assign(targets=[_name(v + "__b", ast.Store)], value=_name("__adj_zero"))
+             for v in sorted(rev.active - in_loops)]
     loop = copy.deepcopy(loop)
     loop.body = [zero] + inits + fwd + bwd
     fdef.body = pre + [loop]

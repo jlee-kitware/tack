@@ -65,6 +65,17 @@ def _accumulate(x, acc, y):
 
 
 @tack.kernel
+def _csr(rows, ptr, cols, vals, f, out):
+    # A sparse matrix's rows (a loop whose trip count is known only when it runs: a sum).
+    for k in range(rows.shape[0]):
+        acc = f[0] * 0.0
+        for j in range(ptr[k], ptr[k + 1]):
+            w = vals[j] * vals[j]
+            acc = acc + w * f[cols[j]] * f[cols[j]]
+        out[rows[k]] = tack.sqrt(acc + 1.0)
+
+
+@tack.kernel
 def _stencil(x, q, y, acc):
     # Each cell reads its neighbours (the adjoint's reads become scatters) through a loop of known
     # trip count, and adds into an array it also reads (updated in place).
@@ -134,4 +145,16 @@ def test_elements_read_back_after_a_write():
     x = rng.normal(size=80)
     acc = rng.normal(size=160)
     left, right, _ = _dot_test(_accumulate, ["x", "acc"], {"x": x, "acc": acc, "y": np.zeros(80)}, ["acc", "y"])
+    assert abs(left - right) < 1e-12 * abs(left), (left, right)
+
+
+def test_a_loop_of_unknown_trip_count_that_sums():
+    rng = np.random.default_rng(8)
+    n, m = 60, 30
+    ptr = np.concatenate([[0], np.cumsum(rng.integers(0, 6, m))])
+    cols = rng.integers(0, n, ptr[-1])
+    inputs = {"rows": rng.permutation(n)[:m].astype(np.int64), "ptr": ptr.astype(np.int64),
+              "cols": cols.astype(np.int64), "vals": rng.normal(size=ptr[-1]), "f": rng.normal(size=n),
+              "out": np.zeros(n)}
+    left, right, _ = _dot_test(_csr, ["vals", "f"], inputs, ["out"])
     assert abs(left - right) < 1e-12 * abs(left), (left, right)
