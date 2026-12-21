@@ -51,6 +51,20 @@ def _nested(x, y):
 
 
 @tack.kernel
+def _accumulate(x, acc, y):
+    # Elements a thread writes and reads back: an accumulation in place, and an element written
+    # on both sides of a branch, read after it; reads of other elements after a write.
+    for i in range(x.shape[0]):
+        for j in range(3):
+            acc[2 * i] = acc[2 * i] + x[i] * (j + 1.0) * acc[2 * i + 1]
+        if x[i] > 0.0:
+            acc[2 * i + 1] = acc[2 * i] * x[i]
+        else:
+            acc[2 * i + 1] = acc[2 * i] + 0.5
+        y[i] = acc[2 * i + 1] * acc[2 * i] + tack.f64(tack.i32(tack.floor(x[i] * 3.0))) * x[i]
+
+
+@tack.kernel
 def _stencil(x, q, y, acc):
     # Each cell reads its neighbours (the adjoint's reads become scatters) through a loop of known
     # trip count, and adds into an array it also reads (updated in place).
@@ -112,4 +126,12 @@ def test_neighbour_reads_scatter_and_in_place_updates_keep_their_share():
 def test_calls_inside_expressions():
     x = np.random.default_rng(5).normal(size=50)
     left, right, _ = _dot_test(_nested, ["x"], {"x": x, "y": np.zeros(50)}, ["y"])
+    assert abs(left - right) < 1e-12 * abs(left), (left, right)
+
+
+def test_elements_read_back_after_a_write():
+    rng = np.random.default_rng(6)
+    x = rng.normal(size=80)
+    acc = rng.normal(size=160)
+    left, right, _ = _dot_test(_accumulate, ["x", "acc"], {"x": x, "acc": acc, "y": np.zeros(80)}, ["acc", "y"])
     assert abs(left - right) < 1e-12 * abs(left), (left, right)

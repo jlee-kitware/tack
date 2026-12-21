@@ -37,6 +37,7 @@ from .func import Func, read_source
 from .kernel import Kernel
 
 _MATH = {"sqrt", "exp", "log"}
+_NODIFF = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "floor", "ceil"}
 _cache = {}
 
 
@@ -56,6 +57,10 @@ def _bin(a, op, b):
     return ast.BinOp(left=a, op=op, right=b)
 
 
+def _mem_key(sub):
+    return "@" + sub.value.id + "[" + ast.unparse(sub.slice) + "]"
+
+
 def _def(fn, kind):
     fdef = ast.parse(textwrap.dedent(read_source(fn, kind))).body[0]
     fdef.decorator_list = []
@@ -72,8 +77,19 @@ def _assigned(stmts):
 
 
 class _Rename(ast.NodeTransformer):
-    def __init__(self, table):
+    def __init__(self, table, memory=False):
         self.table = table
+        self.memory = memory
+
+    def visit_Subscript(self, node):
+        # With ``memory``, an element this thread wrote (same array, same index after renaming)
+        # reads the value written.
+        self.generic_visit(node)
+        if self.memory and isinstance(node.ctx, ast.Load) and isinstance(node.value, ast.Name):
+            key = _mem_key(node)
+            if key in self.table:
+                return ast.Name(id=self.table[key], ctx=ast.Load())
+        return node
 
     def visit_Name(self, node):
         if node.id in self.table:
@@ -385,7 +401,7 @@ class _SSA:
         return out
 
     def stmt(self, s, env):
-        r = _Rename(env)
+        r = _Rename(env, memory=True)
         if isinstance(s, ast.Assign):
             if len(s.targets) != 1:
                 raise _Unsupported("vjp: chained assignment")
@@ -404,12 +420,19 @@ class _SSA:
             e1, e2 = dict(env), dict(env)
             body = self.stmts(s.body, e1)
             orelse = self.stmts(s.orelse, e2)
-            for n in sorted(set(e1) & set(e2)):
-                if e1[n] != e2[n]:
-                    m = self.fresh(n)
-                    body.append(ast.Assign(targets=[_name(m, ast.Store)], value=_name(e1[n])))
-                    orelse.append(ast.Assign(targets=[_name(m, ast.Store)], value=_name(e2[n])))
-                    env[n] = m
+            for n in sorted(set(e1) | set(e2)):
+                a, b = e1.get(n), e2.get(n)
+                if a == b:
+                    continue
+                if a is None or b is None:
+                    # A name, or an element, set on one side only: not visible after (an element
+                    # read after this is refused by the read-after-write check, as its value
+                    # depends on the side taken and the other side's index may not be valid).
+                    continue
+                m = self.fresh(n.split("[")[0].lstrip("@") + "_m" if n.startswith("@") else n)
+                body.append(ast.Assign(targets=[_name(m, ast.Store)], value=_name(a)))
+                orelse.append(ast.Assign(targets=[_name(m, ast.Store)], value=_name(b)))
+                env[n] = m
             s.body = body or [ast.Pass()]
             s.orelse = orelse
             return [s]
@@ -424,7 +447,10 @@ class _SSA:
             return [ast.Assign(targets=[_name(m, ast.Store)], value=v)]
         if isinstance(x, ast.Subscript):
             x = _Rename(env).visit(x)
-            return [ast.Assign(targets=[x], value=v)]
+            m = self.fresh(x.value.id + "_w")
+            env[_mem_key(x)] = m
+            return [ast.Assign(targets=[_name(m, ast.Store)], value=v),
+                    ast.Assign(targets=[x], value=_name(m))]
         raise _Unsupported(f"vjp: assigning {ast.unparse(x)}")
 
 
@@ -452,6 +478,8 @@ class _Reverse:
             return False
         if isinstance(e, ast.Call) and isinstance(e.func, ast.Name) and e.func.id in ("int", "len"):
             return False
+        if isinstance(e, ast.Call) and isinstance(e.func, ast.Attribute) and e.func.attr in _NODIFF:
+            return False
         return any(self.depends(c) for c in ast.iter_child_nodes(e))
 
     def mark(self, stmts):
@@ -471,23 +499,34 @@ class _Reverse:
         return changed
 
     def check_reads_after_writes(self, stmts):
-        # A thread must not read an element of an array it has written: the adjoint kernel reads
-        # the launch's inputs and stores nothing.
-        written = set()
-
-        def walk(stmts):
+        # The adjoint kernel stores nothing and reads the launch's inputs, so a thread may read an
+        # element of an array it wrote only where it is provably another element: the same index
+        # expression with another integer constant added (``f[n * q + 3]`` after ``f[n * q + 4]``).
+        # Reads of the element written itself were turned into the value written (SSA).
+        def walk(stmts, written):
             for s in stmts:
                 if isinstance(s, ast.Assign):
                     for n in ast.walk(s.value):
                         if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name) and n.value.id in written:
-                            raise _Unsupported(f"vjp: {n.value.id} is read after this thread wrote it")
+                            sym, c = _linear(n.slice)
+                            for sym2, c2 in written[n.value.id]:
+                                if sym is None or sym != sym2 or c == c2:
+                                    raise _Unsupported(f"vjp: {n.value.id}[{ast.unparse(n.slice)}] is read after "
+                                                       "this thread wrote an element that may be the same")
                     t = s.targets[0]
                     if isinstance(t, ast.Subscript):
-                        written.add(t.value.id)
+                        written.setdefault(t.value.id, []).append(_linear(t.slice))
                 elif isinstance(s, ast.If):
-                    walk(s.body)
-                    walk(s.orelse)
-        walk(stmts)
+                    a = {k_: list(v_) for k_, v_ in written.items()}
+                    b = {k_: list(v_) for k_, v_ in written.items()}
+                    walk(s.body, a)
+                    walk(s.orelse, b)
+                    for d_ in (a, b):
+                        for k_, v_ in d_.items():
+                            for x in v_:
+                                if x not in written.setdefault(k_, []):
+                                    written[k_].append(x)
+        walk(stmts, {})
 
     # forward sweep: the SSA body, its stores dropped
     def forward(self, stmts):
@@ -606,10 +645,29 @@ class _Reverse:
                                   body=self.prop(u, g) or [ast.Pass()],
                                   orelse=self.prop(u, ast.UnaryOp(op=ast.USub(), operand=g))))
                 return out
-            if isinstance(fn, ast.Name) and fn.id == "float":
+            if (isinstance(fn, ast.Name) and fn.id == "float") or \
+                    (isinstance(fn, ast.Attribute) and fn.attr in ("f32", "f64")):
                 return self.prop(e.args[0], g)
             raise _Unsupported(f"vjp: the call {ast.unparse(e)[:60]}")
         raise _Unsupported(f"vjp: {ast.unparse(e)[:60]}")
+
+
+def _linear(e):
+    """An index as (its terms other than integer constants, their constant sum): a sorted tuple of
+    signed terms, or None for the terms when the expression is not a sum."""
+    terms, const = [], 0
+
+    def walk(x, sign):
+        nonlocal const
+        if isinstance(x, ast.BinOp) and isinstance(x.op, (ast.Add, ast.Sub)):
+            walk(x.left, sign)
+            walk(x.right, sign if isinstance(x.op, ast.Add) else -sign)
+        elif isinstance(x, ast.Constant) and isinstance(x.value, int) and not isinstance(x.value, bool):
+            const += sign * x.value
+        else:
+            terms.append(("+" if sign > 0 else "-") + ast.unparse(x))
+    walk(e, 1)
+    return tuple(sorted(terms)), const
 
 
 def _first_read(stmts, arrays):

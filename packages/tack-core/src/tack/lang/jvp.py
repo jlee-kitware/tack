@@ -32,6 +32,7 @@ from .kernel import Kernel
 
 _SUFFIX = "__d"
 _MATH = {"sqrt", "exp", "log"}
+_NODIFF = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "floor", "ceil"}
 _cache = {}
 
 
@@ -86,6 +87,36 @@ class _Module:
         self.defs = []
         self.done = {}
 
+    def _rename_apart(self, f, fdef, params):
+        # A device function from another module: its globals (functions too) brought into the
+        # namespace the derived functions are loaded in, renamed where the kernel's module means
+        # something else by the name.
+        glob = f.func.__globals__
+        if glob is self.env:
+            return
+        local = set(params) | {n.id for n in ast.walk(fdef) if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+        table = {}
+        for n in ast.walk(fdef):
+            if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Load) and n.id not in local and n.id in glob:
+                v = glob[n.id]
+                if type(v).__name__ == "module" or self.env.get(n.id) is v:
+                    continue
+                new = None
+                for k_, v_ in self.env.items():
+                    if v_ is v and k_.startswith(n.id + "__g"):
+                        new = k_
+                if new is None:
+                    new = f"{n.id}__g{len(self.env)}"
+                    self.env[new] = v
+                table[n.id] = new
+        if table:
+            class R(ast.NodeTransformer):
+                def visit_Name(s_, node):
+                    if node.id in table:
+                        return ast.Name(id=table[node.id], ctx=node.ctx)
+                    return node
+            R().visit(fdef)
+
     def func(self, f, pattern):
         """The name of ``f``'s derivative for ``pattern`` (which arguments are active)."""
         key = (f.name, pattern)
@@ -94,6 +125,7 @@ class _Module:
             self.done[key] = name
             fdef = _def(f.func, "device function")
             params = [a.arg for a in fdef.args.args]
+            self._rename_apart(f, fdef, params)
             arrays = {p for p, a in zip(params, pattern) if a == "array"}
             scalars = {p for p, a in zip(params, pattern) if a == "scalar"}
             body, out = _Derive(self, arrays, scalars, is_func=True).function(fdef.body)
@@ -294,6 +326,10 @@ class _Derive:
             return self.d(e.args[0])
         if isinstance(fn, ast.Name) and fn.id in ("int", "len"):
             return None
+        if isinstance(fn, ast.Attribute) and fn.attr in _NODIFF:
+            return None          # integer casts, floor, ceil
+        if isinstance(fn, ast.Attribute) and fn.attr in ("f32", "f64"):
+            return self.d(e.args[0])
         if self._func(e) is not None and not any(self._pattern(e)):
             return None
         if self._depends(e):
