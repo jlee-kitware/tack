@@ -157,7 +157,7 @@ class _Derive:
             def visit_Call(h, node):
                 h.generic_visit(node)
                 f = self._func(node)
-                if f is not None and any(self._pattern(node)):
+                if f is not None:
                     t = self._new()
                     pre.append(ast.Assign(targets=[_name(t, ast.Store)], value=node))
                     return _name(t)
@@ -171,7 +171,7 @@ class _Derive:
             simple = (isinstance(s, ast.Assign) and len(s.targets) == 1
                       and all(isinstance(x, ast.Name) for x in self._targets(s.targets[0])))
             if isinstance(s, (ast.Assign, ast.AugAssign)) and not (simple and self._func(s.value)):
-                if self._func(s.value) and any(self._pattern(s.value)):
+                if self._func(s.value):
                     t = self._new()
                     pre.append(ast.Assign(targets=[_name(t, ast.Store)], value=s.value))
                     s.value = _name(t)
