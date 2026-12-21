@@ -16,7 +16,9 @@ straight-line: device functions are inlined, loops with a trip count known at tr
 unrolled (``consts`` gives values to names the kernel takes from its arguments, such as ``q`` and
 ``dim``; module-level ints and tuples count as known), conditions known at transform time pick their
 branch, and every assignment gets a name of its own, so the backward sweep can re-read any value.
-Branches that stay are swept backward under the same condition. A read of an active array becomes an
+Branches that stay are swept backward under the same condition. At a tie, ``max`` and ``min``
+pass the derivative to their second argument (``max(x, 0.0)`` at x = 0 is the clip's, zero), as
+``jvp`` does. A read of an active array becomes an
 ``atomic_add`` into its adjoint, since other threads may read the same element.
 
 Not handled: loops whose trip count is not known (with active values in them), ``break`` and
@@ -635,7 +637,7 @@ class _Reverse:
                 a = e.args[0]
                 b = e.args[1] if len(e.args) == 2 else ast.Call(func=c(fn), args=e.args[1:], keywords=[])
                 g = self._seed(g, out)
-                test = ast.Compare(left=c(a), ops=[ast.GtE() if fn.id == "max" else ast.LtE()], comparators=[c(b)])
+                test = ast.Compare(left=c(a), ops=[ast.Gt() if fn.id == "max" else ast.Lt()], comparators=[c(b)])
                 out.append(ast.If(test=test, body=self.prop(a, g) or [ast.Pass()], orelse=self.prop(b, g)))
                 return out
             if isinstance(fn, ast.Name) and fn.id == "abs":

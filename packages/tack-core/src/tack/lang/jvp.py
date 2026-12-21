@@ -12,7 +12,8 @@ version for each pattern of active arguments.
 
 The derivative is the source's, statement by statement: sums, products, quotients, constant
 powers, ``tack.sqrt``, ``tack.exp``, ``tack.log``, ``abs``; ``min``, ``max``, conditional
-expressions and branches take the side the value takes. Indices, sizes and conditions carry no
+expressions and branches take the side the value takes; at a tie ``max`` and ``min`` take their
+second argument's (the bound's, in a clip such as ``max(x, 0.0)``). Indices, sizes and conditions carry no
 derivative. Tack compiles from source text, so the derived functions are written to a file
 (``TACK_JVP_DIR``, a temporary directory by default) and loaded from it, in a namespace that starts
 as the kernel's module's.
@@ -314,7 +315,7 @@ class _Derive:
             da, db = self.d(a), self.d(b)
             if da is None and db is None:
                 return None
-            test = ast.Compare(left=c(a), ops=[ast.GtE() if fn.id == "max" else ast.LtE()], comparators=[c(b)])
+            test = ast.Compare(left=c(a), ops=[ast.Gt() if fn.id == "max" else ast.Lt()], comparators=[c(b)])
             return ast.IfExp(test=test, body=_or_zero(da, a), orelse=_or_zero(db, b))
         if isinstance(fn, ast.Name) and fn.id == "abs":
             u = e.args[0]
