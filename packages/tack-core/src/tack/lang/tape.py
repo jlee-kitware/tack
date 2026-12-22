@@ -172,8 +172,9 @@ class Tape:
         return self._adj[i]
 
     def zero(self):
+        """Every adjoint back to zero (on the device)."""
         for v in self._adj.values():
-            tack.copyto(v, np.zeros(v.shape, np.dtype(v.dtype.numpy_dtype)))
+            v.fill(0.0)
 
     def backward(self, seeds=None):
         """Add each seed into its array's adjoint (``{live array: lambda}``, host or device arrays)
