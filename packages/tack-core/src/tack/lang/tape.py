@@ -43,7 +43,16 @@ def _is_array(x):
 
 
 def _kind(x):
-    return np.dtype(x.dtype.numpy_dtype).kind
+    # 'f' for a float array (one the adjoint differentiates); vector elements (points) count as 'v'
+    nd = getattr(x.dtype, "numpy_dtype", None)
+    return np.dtype(nd).kind if nd is not None else "v"
+
+
+def _nbytes(x):
+    nd = getattr(x.dtype, "numpy_dtype", None)
+    if nd is not None:
+        return int(np.prod(x.shape)) * np.dtype(nd).itemsize
+    return int(np.asarray(x.numpy()).nbytes)
 
 
 def scan(k):
@@ -152,7 +161,7 @@ class Tape:
 
     def _copy(self, a, why=("end", "")):
         self.copies += 1
-        size = int(np.prod(a.shape)) * np.dtype(a.dtype.numpy_dtype).itemsize
+        size = _nbytes(a)
         self.copied_bytes += size
         self.copy_log.append((*why, size))
         self._busy = True
