@@ -185,14 +185,15 @@ class Tape:
         for v in self._adj.values():
             v.fill(0.0)
 
-    def backward(self, seeds=None):
+    def backward(self, seeds=None, stop=0):
         """Add each seed into its array's adjoint (``{live array: lambda}``, host or device arrays)
-        and run the launches' adjoints from the last to the first."""
+        and run the launches' adjoints from the last back to launch ``stop`` (the first by default:
+        a later ``stop`` runs only the part recorded after it, a program's last stage)."""
         for a, lam in (seeds or {}).items():
             adj = self.adjoint(a)
             host = np.asarray(adj.numpy()) + np.asarray(lam.numpy() if hasattr(lam, "numpy") else lam)
             tack.copyto(adj, host.astype(np.dtype(adj.dtype.numpy_dtype)))
-        for k, names, held, live in reversed(self.launches):
+        for k, names, held, live in reversed(self.launches[stop:]):
             active = [n for n, a in zip(names, held) if _is_array(a) and _kind(a) == "f" and int(np.prod(a.shape))]
             if not active:
                 continue

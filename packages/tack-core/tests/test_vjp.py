@@ -210,3 +210,17 @@ def test_loops_of_known_trip_count_that_sum(kern, outs):
     f = np.random.default_rng(9).uniform(0.5, 1.5, 60)
     left, right, _ = _dot_test(kern, ["f"], {"f": f, "out": np.zeros(20)}, outs)
     assert abs(left - right) < 1e-12 * abs(left), (left, right)
+
+
+@tack.kernel
+def _fill_only(x, y):
+    for i in range(y.shape[0]):
+        y[i] = 2.5
+
+
+def test_a_kernel_that_only_writes_clears_what_it_wrote():
+    bk, adjoints = vjp(_fill_only, ["y"])
+    assert adjoints == ["y"]
+    yb = tack.array(np.ones(8))
+    bk(tack.zeros((8,), tack.f64), tack.zeros((8,), tack.f64), yb)
+    assert np.abs(yb.numpy()).max() == 0.0

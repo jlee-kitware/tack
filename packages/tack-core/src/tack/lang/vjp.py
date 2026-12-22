@@ -869,7 +869,9 @@ def vjp(k, active, **consts):
     bwd = rev.backward(body)
     zsrc = _first_read(body, rev.arrays)
     if zsrc is None:
-        raise _Unsupported("vjp: no active array is read")
+        # a kernel that only writes (a fill): its adjoint clears what it wrote; any of its arrays
+        # gives the zero its type
+        zsrc = sorted(rev.arrays)[0]
     zero = ast.Assign(targets=[_name("__adj_zero", ast.Store)],
                       value=_bin(ast.Subscript(value=_name(zsrc), slice=_num(0), ctx=ast.Load()), ast.Mult(), _num(0.0)))
     in_loops = {st.targets[0].id for n in ast.walk(ast.Module(body=body, type_ignores=[])) if isinstance(n, ast.For)
