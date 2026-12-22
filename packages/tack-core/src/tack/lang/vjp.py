@@ -59,8 +59,17 @@ def _bin(a, op, b):
     return ast.BinOp(left=a, op=op, right=b)
 
 
+def _src(node):
+    """Source text of a node, statements made here (no line numbers) included."""
+    if isinstance(node, ast.stmt):
+        node = ast.fix_missing_locations(ast.Module(body=[copy.deepcopy(node)], type_ignores=[]))
+    return ast.unparse(node)
+
+
 def _mem_key(sub):
-    return "@" + sub.value.id + "[" + ast.unparse(sub.slice) + "]"
+    # by the index's normal form, so f[i * 3 + 0] written is f[i * 3] read
+    terms, const = _linear(sub.slice)
+    return "@" + sub.value.id + "[" + " ".join(terms) + " " + str(const) + "]"
 
 
 def _def(fn, kind):
@@ -142,7 +151,7 @@ class _Inliner:
         fdef = _def(f.func, "device function")
         params = [a.arg for a in fdef.args.args]
         if len(params) != len(call.args) or call.keywords:
-            raise _Unsupported(f"vjp: the call {ast.unparse(call)} (keywords or a count mismatch)")
+            raise _Unsupported(f"vjp: the call {_src(call)} (keywords or a count mismatch)")
         body = fdef.body
         rets = [n for n in ast.walk(fdef) if isinstance(n, ast.Return)]
         if len(rets) != 1 or not isinstance(body[-1], ast.Return):
@@ -224,8 +233,9 @@ class _Fold:
     """Known values substituted, loops of known trip count unrolled, branches of known conditions
     picked; ``x += e`` written ``x = x + e``."""
 
-    def __init__(self, consts):
+    def __init__(self, consts, written=()):
         self.consts = consts
+        self.written = set(written)
 
     def value(self, e, env):
         try:
@@ -240,7 +250,7 @@ class _Fold:
         if isinstance(e, ast.Name) and e.id in env:
             return env[e.id]
         if isinstance(e, ast.Attribute):
-            key = ast.unparse(e)
+            key = _src(e)
             if key in self.consts:
                 return self.consts[key]
             raise _NotConst
@@ -290,7 +300,7 @@ class _Fold:
                 return node
 
             def visit_Attribute(s, node):
-                key = ast.unparse(node)
+                key = _src(node)
                 if key in fold.consts and isinstance(fold.consts[key], int):
                     return _num(fold.consts[key])
                 return s.generic_visit(node)
@@ -312,36 +322,65 @@ class _Fold:
 
     def stmts(self, stmts, env):
         out = []
-        for s in stmts:
+        for i, s in enumerate(stmts):
+            reads = {n.value.id for n in ast.walk(s) if isinstance(n, ast.Subscript)
+                     and isinstance(n.value, ast.Name)} if isinstance(s, ast.For) else set()
+            if isinstance(s, ast.For) and self._fixed(s, env) and not reads & self.written:
+                # A loop of known trip count that sums stays a loop (its adjoint a loop too), so the
+                # code does not grow with it, if nothing after it reads its temporaries and it reads
+                # no array the kernel writes (unrolled, such reads find the elements written).
+                kept = self._reduction(s, dict(env), strict=False)
+                if kept is not None:
+                    temps = _assigned(kept[0].body) - set(kept[0]._carried)
+                    later = {n.id for st in stmts[i + 1:] for n in ast.walk(st) if isinstance(n, ast.Name)}
+                    if not temps & later:
+                        out += self._reduction(s, env)
+                        continue
             out += self.stmt(s, env)
         return out
 
-    def _reduction(self, s, env):
+    def _fixed(self, s, env):
+        if not (isinstance(s.iter, ast.Call) and isinstance(s.iter.func, ast.Name) and s.iter.func.id == "range"):
+            return False
+        bounds = [self.value(self._subst(copy.deepcopy(a), env), env) for a in s.iter.args]
+        return all(b is not None for b in bounds)
+
+    def _reduction(self, s, env, strict=True):
         # A loop whose trip count is not known is kept as a loop if it is a sum: what it carries
         # from one iteration to the next is only updated as ``x = x + e``, e not depending on
         # anything carried, and it stores nothing. Its adjoint then runs the loop again, each term
         # taking the sum's adjoint.
+        try:
+            return self._reduction_checked(s, env)
+        except _Unsupported:
+            if strict:
+                raise
+            return None
+
+    def _reduction_checked(self, s, env):
         if any(isinstance(n, (ast.Break, ast.Continue)) for n in ast.walk(s)):
             raise _Unsupported("vjp: break or continue in a loop whose trip count is not known")
         if not isinstance(s.target, ast.Name):
             raise _Unsupported("vjp: a loop over a tuple")
+        s = copy.deepcopy(s)
         s.iter = self._subst(s.iter, env)
         inner = dict(env)
-        inner.pop(s.target.id, None)
+        for n in _assigned(s.body) | {s.target.id}:
+            inner.pop(n, None)         # each iteration sees them anew: none is a known constant
         body = self.stmts(copy.deepcopy(s.body), inner)
-        what = f"vjp: the loop {ast.unparse(s.iter)}, whose trip count is not known, "
+        what = f"vjp: the loop {_src(s.iter)}, whose trip count is not known, "
         seen, carried = set(), []
         for st in body:
             if not (isinstance(st, ast.Assign) and len(st.targets) == 1 and isinstance(st.targets[0], ast.Name)):
                 raise _Unsupported(what + "has a statement other than an assignment to a name: "
-                                   + ast.unparse(st)[:60])
+                                   + _src(st)[:60])
             t = st.targets[0].id
             reads = {n.id for n in ast.walk(st.value) if isinstance(n, ast.Name)}
             if t in reads and t not in seen:
                 v = st.value
                 if not (isinstance(v, ast.BinOp) and isinstance(v.op, ast.Add) and isinstance(v.left, ast.Name)
                         and v.left.id == t and t not in {n.id for n in ast.walk(v.right) if isinstance(n, ast.Name)}):
-                    raise _Unsupported(what + f"carries {t} other than as a sum ({ast.unparse(st)[:60]})")
+                    raise _Unsupported(what + f"carries {t} other than as a sum ({_src(st)[:60]})")
                 if t in carried:
                     raise _Unsupported(what + f"updates {t} twice")
                 carried.append(t)
@@ -351,7 +390,7 @@ class _Fold:
             e = st.value.right if t in carried else st.value
             bad = {n.id for n in ast.walk(e) if isinstance(n, ast.Name)} & set(carried)
             if bad:
-                raise _Unsupported(what + f"computes from the sum {sorted(bad)} ({ast.unparse(st)[:60]})")
+                raise _Unsupported(what + f"computes from the sum {sorted(bad)} ({_src(st)[:60]})")
         s.body = body
         s._carried = carried
         for n in _assigned(body) | {s.target.id}:
@@ -395,7 +434,7 @@ class _Fold:
             return [s]
         if isinstance(s, ast.For):
             if not (isinstance(s.iter, ast.Call) and isinstance(s.iter.func, ast.Name) and s.iter.func.id == "range"):
-                raise _Unsupported(f"vjp: the loop {ast.unparse(s.iter)}")
+                raise _Unsupported(f"vjp: the loop {_src(s.iter)}")
             bounds = [self.value(self._subst(a, env), env) for a in s.iter.args]
             if any(b is None for b in bounds):
                 return self._reduction(s, env)
@@ -416,7 +455,7 @@ class _Fold:
             return []
         if isinstance(s, ast.While):
             raise _Unsupported("vjp: while")
-        raise _Unsupported(f"vjp: {ast.unparse(s)[:60]}")
+        raise _Unsupported(f"vjp: {_src(s)[:60]}")
 
 
 class _NotConst(Exception):
@@ -451,7 +490,7 @@ class _SSA:
             t = s.targets[0]
             if isinstance(t, ast.Tuple):
                 if not isinstance(s.value, ast.Tuple) or len(s.value.elts) != len(t.elts):
-                    raise _Unsupported(f"vjp: {ast.unparse(s)}")
+                    raise _Unsupported(f"vjp: {_src(s)}")
                 vals = [r.visit(v) for v in s.value.elts]
                 out = []
                 for x, v in zip(t.elts, vals):
@@ -508,7 +547,7 @@ class _SSA:
                 env[x] = "__undefined_" + x       # a temporary of the loop is not visible after it
             env.update(accs)
             return pre + [loop]
-        raise _Unsupported(f"vjp: {ast.unparse(s)[:60]}")
+        raise _Unsupported(f"vjp: {_src(s)[:60]}")
 
     def _one(self, x, v, env):
         if isinstance(x, ast.Name):
@@ -521,7 +560,7 @@ class _SSA:
             env[_mem_key(x)] = m
             return [ast.Assign(targets=[_name(m, ast.Store)], value=v),
                     ast.Assign(targets=[x], value=_name(m))]
-        raise _Unsupported(f"vjp: assigning {ast.unparse(x)}")
+        raise _Unsupported(f"vjp: assigning {_src(x)}")
 
 
 # ----------------------------------------------------------------------------------------- adjoints
@@ -583,7 +622,7 @@ class _Reverse:
                             sym, c = _linear(n.slice)
                             for sym2, c2 in written[n.value.id]:
                                 if sym is None or sym != sym2 or c == c2:
-                                    raise _Unsupported(f"vjp: {n.value.id}[{ast.unparse(n.slice)}] is read after "
+                                    raise _Unsupported(f"vjp: {n.value.id}[{_src(n.slice)}] is read after "
                                                        "this thread wrote an element that may be the same")
                     t = s.targets[0]
                     if isinstance(t, ast.Subscript):
@@ -645,13 +684,9 @@ class _Reverse:
                 if body or orelse:
                     out.append(ast.If(test=copy.deepcopy(s.test), body=body or [ast.Pass()], orelse=orelse))
             elif isinstance(s, ast.For):
-                # A sum: its value before the loop takes the sum's adjoint as it is; the loop runs
-                # again, its temporaries recomputed and their adjoints started at zero each time,
-                # each term taking the sum's adjoint.
-                for x, (before, acc) in s._sums.items():
-                    if acc in self.active and before in self.active:
-                        out.append(ast.AugAssign(target=_name(before + "__b", ast.Store), op=ast.Add(),
-                                                 value=_name(acc + "__b")))
+                # A sum: the loop runs again, its temporaries recomputed and their adjoints started
+                # at zero each time, each term taking the sum's adjoint. (Its value before the loop
+                # takes the sum's adjoint from the copy into the accumulator, swept back before it.)
                 temps = [st.targets[0].id for st in s.body if not hasattr(st, "_reduce")
                          and st.targets[0].id in self.active]
                 inits = [ast.Assign(targets=[_name(t + "__b", ast.Store)], value=_name("__adj_zero")) for t in temps]
@@ -715,7 +750,7 @@ class _Reverse:
                     raise _Unsupported("vjp: a power with an active exponent")
                 d = _bin(c(b), ast.Mult(), _bin(c(a), ast.Pow(), _bin(c(b), ast.Sub(), _num(1))))
                 return out + self.prop(a, _bin(g, ast.Mult(), d))
-            raise _Unsupported(f"vjp: {ast.unparse(e)[:60]}")
+            raise _Unsupported(f"vjp: {_src(e)[:60]}")
         if isinstance(e, ast.IfExp):
             g = self._seed(g, out)
             out.append(ast.If(test=c(e.test), body=self.prop(e.body, g) or [ast.Pass()],
@@ -748,8 +783,8 @@ class _Reverse:
             if (isinstance(fn, ast.Name) and fn.id == "float") or \
                     (isinstance(fn, ast.Attribute) and fn.attr in ("f32", "f64")):
                 return self.prop(e.args[0], g)
-            raise _Unsupported(f"vjp: the call {ast.unparse(e)[:60]}")
-        raise _Unsupported(f"vjp: {ast.unparse(e)[:60]}")
+            raise _Unsupported(f"vjp: the call {_src(e)[:60]}")
+        raise _Unsupported(f"vjp: {_src(e)[:60]}")
 
 
 def _linear(e):
@@ -765,7 +800,7 @@ def _linear(e):
         elif isinstance(x, ast.Constant) and isinstance(x.value, int) and not isinstance(x.value, bool):
             const += sign * x.value
         else:
-            terms.append(("+" if sign > 0 else "-") + ast.unparse(x))
+            terms.append(("+" if sign > 0 else "-") + _src(x))
     walk(e, 1)
     return tuple(sorted(terms)), const
 
@@ -811,7 +846,9 @@ def vjp(k, active, **consts):
     inliner = _Inliner(env)
     body = inliner.stmts(copy.deepcopy(loop.body))
     env.update(inliner.extra)
-    folder = _Fold({k_: v for k_, v in consts.items() if "." in k_})
+    written = {n.value.id for n in ast.walk(ast.Module(body=body, type_ignores=[]))
+               if isinstance(n, ast.Subscript) and isinstance(n.ctx, ast.Store) and isinstance(n.value, ast.Name)}
+    folder = _Fold({k_: v for k_, v in consts.items() if "." in k_}, written)
     cenv = {n: v for n, v in env.items() if _known(v)}
     cenv.update({k_: v for k_, v in consts.items() if "." not in k_})
     for s in pre:
@@ -847,7 +884,7 @@ def vjp(k, active, **consts):
     fdef.decorator_list = [ast.Attribute(value=_name("tack"), attr="kernel", ctx=ast.Load())]
     tree = ast.Module(body=[fdef], type_ignores=[])
     ast.fix_missing_locations(tree)
-    src = "import tack\n\n\n" + ast.unparse(tree) + "\n"
+    src = "import tack\n\n\n" + _src(tree) + "\n"
     folder_ = Path(os.environ.get("TACK_JVP_DIR", Path(tempfile.gettempdir()) / "tack_jvp"))
     folder_.mkdir(parents=True, exist_ok=True)
     path = folder_ / f"{fdef.name}_{hashlib.sha1(src.encode()).hexdigest()[:12]}.py"

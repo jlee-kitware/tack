@@ -75,6 +75,51 @@ def _csr(rows, ptr, cols, vals, f, out):
         out[rows[k]] = tack.sqrt(acc + 1.0)
 
 
+_W = tack.constant((1, -1, 2))
+
+
+@tack.func
+def _mom(f, base, q):
+    rho = f[base] * 0.0
+    mx = rho
+    for o in range(q):
+        v = f[base + o]
+        rho = rho + v
+        mx = mx + v * _W[o]
+    return rho, mx / rho
+
+
+@tack.kernel
+def _sums(f, out):
+    # Loops of known trip count that sum (kept as loops): in a device function called twice, one
+    # call in a branch; an integer counted along; and after writes to the array summed (unrolled).
+    q = 3
+    for i in range(out.shape[0]):
+        a, b = _mom(f, i * q, q)
+        c = a * 0.0
+        if a > 1.0:
+            c, d = _mom(f, ((i + 1) % out.shape[0]) * q, q)
+        acc = a * 0.0
+        m = 0
+        for o in range(q):
+            m = m + 1
+            acc = acc + f[i * q + o] * m
+        out[i] = a * b + c + acc * acc
+
+
+@tack.kernel
+def _write_then_sum(f, out):
+    # A sum over elements the thread wrote: unrolled, each read finds the value written.
+    q = 3
+    for i in range(out.shape[0]):
+        for o in range(q):
+            f[i * q + o] = f[i * q + o] * 2.0 + 1.0
+        a = f[i * q] * 0.0
+        for o in range(q):
+            a = a + f[i * q + o] * f[i * q + o]
+        out[i] = a
+
+
 @tack.kernel
 def _stencil(x, q, y, acc):
     # Each cell reads its neighbours (the adjoint's reads become scatters) through a loop of known
@@ -157,4 +202,11 @@ def test_a_loop_of_unknown_trip_count_that_sums():
               "cols": cols.astype(np.int64), "vals": rng.normal(size=ptr[-1]), "f": rng.normal(size=n),
               "out": np.zeros(n)}
     left, right, _ = _dot_test(_csr, ["vals", "f"], inputs, ["out"])
+    assert abs(left - right) < 1e-12 * abs(left), (left, right)
+
+
+@pytest.mark.parametrize("kern, outs", [(_sums, ["out"]), (_write_then_sum, ["f", "out"])])
+def test_loops_of_known_trip_count_that_sum(kern, outs):
+    f = np.random.default_rng(9).uniform(0.5, 1.5, 60)
+    left, right, _ = _dot_test(kern, ["f"], {"f": f, "out": np.zeros(20)}, outs)
     assert abs(left - right) < 1e-12 * abs(left), (left, right)
