@@ -74,3 +74,27 @@ def test_a_tape_runs_a_program_backward():
     assert abs(gy @ v - fd_y) < 1e-7 * max(abs(fd_y), 1.0), (gy @ v, fd_y)
     # y's first value is overwritten before anything reads it: no sensitivity
     assert np.abs(gy).max() == 0.0
+
+
+@tack.kernel
+def _count_down(n, out):
+    # a while loop, integers only: recorded, never differentiated
+    for i in range(out.shape[0]):
+        k = n
+        c = 0
+        while k > 0:
+            k = k // 2
+            c = c + 1
+        out[i] = c
+
+
+def test_integer_kernel_with_while_on_tape():
+    x = tack.array(np.array([1.0, 2.0, 3.0]))
+    y = tack.zeros((3,), tack.f64)
+    counts = tack.zeros((3,), tack.i32)
+    with Tape() as tape:
+        _count_down(5, counts)
+        _square(x, y)
+    tape.backward({y: np.ones(3)})
+    assert np.asarray(counts.numpy()).tolist() == [3, 3, 3]
+    assert np.allclose(np.asarray(tape.adjoint(x).numpy()), [2.0, 4.0, 6.0])

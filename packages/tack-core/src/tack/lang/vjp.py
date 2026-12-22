@@ -118,8 +118,9 @@ class _Inliner:
     from another module brings its module's names: calls resolve there, and its other globals are
     renamed apart (into ``extra``), so a name two modules use differently cannot be confused."""
 
-    def __init__(self, env):
+    def __init__(self, env, scan_only=False):
         self.env = env
+        self.scan_only = scan_only     # for which arrays a kernel touches: loops of any kind walked
         self.n = 0
         self.extra = {}
         self.scope = env
@@ -222,7 +223,10 @@ class _Inliner:
                 s.iter = self._hoist(s.iter, pre)
                 s.body = self.stmts(s.body)
             elif isinstance(s, ast.While):
-                raise _Unsupported("vjp: while")
+                if not self.scan_only:
+                    raise _Unsupported("vjp: while")
+                s.test = self._hoist(s.test, pre)
+                s.body = self.stmts(s.body)
             out += pre + [s]
         return out
 

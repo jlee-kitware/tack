@@ -64,7 +64,7 @@ def scan(k):
         return _scan_cache[k.func]
     fdef = _def(k.func, "kernel")
     params = [a.arg for a in fdef.args.args]
-    body = _Inliner(dict(k.func.__globals__)).stmts(copy.deepcopy(fdef.body))
+    body = _Inliner(dict(k.func.__globals__), scan_only=True).stmts(copy.deepcopy(fdef.body))
     reads, writes = set(), set()
     for n in ast.walk(ast.Module(body=body, type_ignores=[])):
         if isinstance(n, ast.Subscript) and isinstance(n.value, ast.Name):
